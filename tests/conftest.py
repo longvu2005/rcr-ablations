@@ -21,7 +21,10 @@ def cpu_threads():
 def pipeline_run(tmp_path, monkeypatch):
     # Upstream's fixture reads its original configs/proposed.yaml relative to cwd.
     monkeypatch.chdir(RCR_ROOT)
-    return upstream_training_run.__wrapped__(tmp_path, monkeypatch)
+    run = upstream_training_run.__wrapped__(tmp_path, monkeypatch)
+    cache = run[1]
+    cache.load_scenes = lambda rows: cache.scenes[rows]
+    return run
 
 
 @pytest.fixture

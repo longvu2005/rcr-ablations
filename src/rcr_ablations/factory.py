@@ -4,22 +4,11 @@ from copy import deepcopy
 
 MODEL_CLASSES = {
     "proposed": "rcr.proposed.nn.model:RCRModel",
-    "no_grounding_binding": (
-        "rcr_ablations.variants.no_grounding_binding:NoGroundingBinding"
-    ),
-    "no_context_binding": "rcr_ablations.variants.no_context_binding:NoContextBinding",
-    "no_both_bindings": "rcr_ablations.variants.no_both_bindings:NoBothBindings",
     "simple_context": "rcr_ablations.variants.simple_context:SimpleContext",
 }
-VARIANT_IDS = dict(zip(MODEL_CLASSES, ("B0", "B1", "B2", "B3", "B4"), strict=True))
+VARIANT_IDS = {"proposed": "B0", "simple_context": "B4"}
 REPLACEMENTS = {
     "proposed": {},
-    "no_grounding_binding": {"grounding": "masked_mean_text_person_mlp"},
-    "no_context_binding": {"context": "direct_identity_aligned_person_features"},
-    "no_both_bindings": {
-        "grounding": "masked_mean_text_person_mlp",
-        "context": "direct_identity_aligned_person_features",
-    },
     "simple_context": {"reasoner": "per_subject_masked_mean_mlp"},
 }
 

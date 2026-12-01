@@ -1,132 +1,81 @@
-# RCR ablations
+# RCR Simple Context ablation
 
-An experiment layer over the authoritative Proposed repository, pinned as the Git submodule `third_party/rcr`. The algorithms, overlays, tests and experiment outputs for B1–B4 live in this repository. [Proposed repository](https://github.com/longvu2005/referential-composition-retrieval)
+Both variants run on Proposed commit `5d05c7dfe71c1574f65aa26cec1044ba6515a48c` plus the integration hooks pinned in `third_party/rcr`.
 
-| ID | `--variant` | Grounding EvidenceBinding | Context EvidenceBinding | Context scorer |
-| --- | --- | --- | --- | --- |
-| B0 | `proposed` | Original | Original | FineReasoner |
-| B1 | `no_grounding_binding` | Masked-mean text/person MLP | Original | FineReasoner |
-| B2 | `no_context_binding` | Original | Direct aligned person semantics | FineReasoner |
-| B3 | `no_both_bindings` | B1 replacement | B2 replacement | FineReasoner |
-| B4 | `simple_context` | Original | Original | Per-Subject masked means and a shared MLP |
+| ID | `--variant` | Context scorer |
+| --- | --- | --- |
+| B0 | `proposed` | Proposed's `RCRModel` and FineReasoner |
+| B4 | `simple_context` | Per-Subject masked pooling and one MLP |
 
-B0 is the original `RCRModel`, with its original construction order, parameter names and initialization. It loads existing Proposed inference checkpoints. Train B1–B4 independently and use each variant's own checkpoint for resume and retrieval.
+Both use the same CLIP text LoRA, native FAFA features, identity matching, target EvidenceBinding, target builder, objectives, mining, and scoring protocol. Their effective configs inherit the same Proposed YAML and differ in variant metadata and run paths. [Implementation details](docs/implementation.md)
 
 ## Setup
 
-Use Python 3.11 or 3.12 and the original dependency environments:
+Use the same GPU dependency environment as Proposed. In a new environment, use Python 3.11 or 3.12.
 
 ```bash
 git submodule update --init --recursive
-python -m venv .venv
+python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e 'third_party/rcr[proposed,dev]' -e '.[dev]'
 ```
 
-The local integration commit must be published in Proposed before a fresh remote clone can fetch that submodule pin. During review, keep this existing checkout. The temporary branch is `feature/evidence-binding-ablations` inside `third_party/rcr`; no branch per variant is needed. See [integration steps](docs/integration.md) before publishing either repository.
+For an existing checkout on GPU, use the update and publication steps below. The feature caches can be shared with Proposed when their recorded detector, scene, FAFA crop order and query text policy match. [GPU update and cache paths](docs/integration.md)
 
-Prepare the original dataset, detector, CLIP, native FAFA assets and feature caches using Proposed's setup instructions. All variants share compatible frozen caches. The CPU tests use synthetic features. [Proposed setup instructions](third_party/rcr/README.md)
-
-## Training and resuming
+## Training
 
 ```bash
 python -m rcr_ablations.run train --variant proposed --seed 0
-python -m rcr_ablations.run train --variant no_grounding_binding --seed 0
-python -m rcr_ablations.run train --variant no_context_binding --seed 0
-python -m rcr_ablations.run train --variant no_both_bindings --seed 0
 python -m rcr_ablations.run train --variant simple_context --seed 0
 ```
 
-These commands inherit `third_party/rcr/configs/proposed.yaml` and the corresponding one-key overlay in `configs/variants/`. They retain the original epochs, optimizer, batch sizes, sampling, objectives, encoders, calibration grid, seeds and `top_m=500`. Training uses the train split and automatic evaluation uses the validation split.
-
-With `evaluation.enabled` set to `true`, validation runs every `evaluation.every_epochs` epochs and at the final epoch, including scheduled epochs during warmup. The calibrated validation score can select a warmup checkpoint as `best.pt` and publish its `selected.yaml`.
-
-Runs are separated by variant and seed:
+The defaults are 25 epochs, 4 context warmup epochs, validation every 2 epochs, and Top-M 500. Validation runs in warmup and at the final epoch. Each evaluation uses the validation split and runs the Proposed calibration grid. The highest calibrated checkpoint score selects `best.pt` and the corresponding `selected.yaml`. W&B records training and validation metrics according to the config.
 
 ```text
-runs/ablations/<variant>/seed<seed>/
-  config.yaml       # Complete initial effective configuration
-  manifest.json     # Effective checkpoint config, code/input/runtime fingerprints
-  last.pt           # Model, text projection, optimizer, scaler, RNG and progress
-  best.pt           # Validation-selected inference checkpoint
-  selected.yaml     # Checkpoint-bound validation-selected scoring contract
-  evaluation/       # Original validation and calibration artifacts
+runs/ablations/5d05c7d/<variant>/seed<seed>/
+  config.yaml
+  manifest.json
+  last.pt
+  best.pt
+  selected.yaml
+  evaluation/
 ```
 
-Use `--seed 1`, etc. for additional runs. Existing training directories are rejected. Resume the same run using the same numerical settings and source:
+The revision in the output path keeps runs from earlier bases available at their existing paths. Use `--set output.dir=...` for a custom directory. Inspect the config with `--print-config`.
+
+Both variants share the derived supervision at `cache/5d05c7d/train-supervision.json`. Proposed builds it on the first run from the existing detections and train annotations.
+
+## Resume and evaluation
 
 ```bash
-python -m rcr_ablations.run train --variant no_grounding_binding --seed 0 --resume
 python -m rcr_ablations.run train \
-  --config runs/ablations/no_grounding_binding/seed0/config.yaml \
-  --resume runs/ablations/no_grounding_binding/seed0/last.pt
-```
+  --config runs/ablations/5d05c7d/simple_context/seed0/config.yaml --resume
 
-Inference-only and legacy checkpoints cannot resume training exactly. Variant/class mismatches and changes to numerical configuration, source, caches, input fingerprints or runtime are rejected by the original resume protocol. Models load strictly; these experiments do not introduce `strict=False`.
+python -m rcr_ablations.run train \
+  --resume runs/ablations/5d05c7d/simple_context/seed0/last.pt
 
-## Validation, retrieval and calibration
-
-Checkpoint metadata reconstructs the selected model; `--variant` is optional when using `--checkpoint` or a saved effective configuration. An explicit conflicting variant is rejected.
-
-```bash
-# Re-run validation retrieval and official evaluation.
 python -m rcr_ablations.run validate \
-  --checkpoint runs/ablations/no_context_binding/seed0/best.pt
-
-# Retrieve validation scores only, then evaluate the exported rankings.
-python -m rcr_ablations.run retrieve \
-  --checkpoint runs/ablations/no_context_binding/seed0/best.pt --split val
-python -m rcr_ablations.run evaluate \
-  --config runs/ablations/no_context_binding/seed0/config.yaml --split val
-
-# Optional offline recalibration from a complete validation artifact.
-python -m rcr_ablations.run calibrate \
-  --rankings runs/ablations/no_context_binding/seed0/val/rankings.pt \
-  --output-dir runs/ablations/no_context_binding/seed0/recalibrated
+  --config runs/ablations/5d05c7d/simple_context/seed0/selected.yaml
 ```
 
-Offline calibration uses the original coefficient grid and can also accept an original calibration YAML with `--config`. It needs no model, backbone, checkpoint or GPU. It verifies the complete validation split and the artifact's original scoring contract.
+Exact resume checks architecture, variant, source files, numerical configuration, inputs, caches and runtime. Checkpoints from the previous `fafa-partial-match-v2` architecture require a fresh run on this base. Their files and original Git revisions remain available for reproduction.
 
-After all validation choices are frozen, the following is the final test protocol; **do not use it during implementation, debugging or hyperparameter selection**:
+Keep the benchmark test split for the final evaluation after validation choices are frozen.
 
 ```bash
 python -m rcr_ablations.run run \
-  --config runs/ablations/no_context_binding/seed0/selected.yaml --split test
+  --config runs/ablations/5d05c7d/simple_context/seed0/selected.yaml --split test
 ```
 
-`validate` and `run` delegate to the original runner, which retrieves and evaluates in separate processes. Full-mAP, Full-Hit@1, ID-mAP and Macro-Full-mAP retain the original definitions. The test guard still requires the checkpoint-bound validation selection.
-
-Saved complete configurations also work with the original commands:
-
-```bash
-python third_party/rcr/tools/run.py retrieve \
-  --config runs/ablations/no_context_binding/seed0/selected.yaml --split val
-```
-
-## Configuration and paths
-
-`--config` accepts either an overlay or a saved full YAML. `--set KEY=VALUE` uses the original known-key override parser. Inspect a configuration without training:
-
-```bash
-python -m rcr_ablations.run train --variant no_both_bindings --seed 2 --print-config
-```
-
-Relative dataset/frozen-feature-cache/native-encoder paths resolve against `third_party/rcr`; relative output/checkpoint and derived supervision-cache paths resolve against this repository. Absolute paths are retained. CLI `--config`, `--checkpoint` and explicit `--resume` filenames resolve from the caller's directory. Commands work from any directory after editable installation. Change data/cache paths with `--set` to reuse assets elsewhere.
-
-Native FAFA YAML path fields are resolved into an immutable, content-named file under `configs/generated/`, outside Proposed. The authoritative YAML is unchanged. Its original source commit, checkpoint, preprocessing and text policy are preserved. Cache-only machines may omit the native YAML, as supported by Proposed.
+The same commands accept the B0 path. `retrieve`, `evaluate` and offline `calibrate` use the original Proposed artifacts and selection contract. Relative dataset, frozen cache and FAFA paths resolve against the submodule. Output, checkpoint and derived supervision cache paths resolve against this repository.
 
 ## CPU verification
 
 ```bash
+export PYTHONPATH="$PWD/src:$PWD/third_party/rcr/src:$PWD/third_party/rcr"
 python -m pytest -q
 cd third_party/rcr
 python -m pytest -q
 ```
 
-Install the editable packages first so subprocess tests also resolve both packages. Without installation, set `PYTHONPATH` to the absolute `src`, `third_party/rcr/src` and `third_party/rcr` directories.
-
-Tests use synthetic features and the upstream tiny cache/text doubles. They cover binding invocation isolation, original matching/null/coverage behavior, both FineReasoner attention rounds, Simple Context's ordered Subject pools under FP32 and CPU bfloat16 autocast, finite losses and gradients, training/inference consistency, strict checkpoint round trips, legacy B0 loading, metadata selection and exact interrupted/resumed CPU training. B0 is also compared bitwise in train and eval mode with an archived, untouched source tree at the original commit, including initialization, scores and gradients.
-
-See [implementation details](docs/implementation.md) for the execution paths, shared parameters, checkpoint contract and future extension points. No benchmark metrics are claimed by this integration.
-
-The checked revisions, CPU environment and verification results are recorded in [verification](docs/verification.md).
+Tests compare B0 bitwise with the archived base and exercise both variants with synthetic features and checkpoints. [Verification results](docs/verification.md)

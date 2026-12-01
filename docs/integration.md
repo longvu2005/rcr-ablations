@@ -1,37 +1,51 @@
-# Git integration after review
+# Publish and update the GPU checkout
 
-The only temporary integration branch is `feature/evidence-binding-ablations` in the Proposed submodule. B1–B3 share this ablation repository and its ordinary history. Proposed `main` remains at the original commit until the changes are approved. No merge or push is performed by the implementation.
-
-Inspect the exact local revisions:
+The Proposed integration branch is `feature/simple-context-5d05c7d`. Its hook commit `f02facfb9246d13c7d89bda6f45125bce6651e29` descends directly from `5d05c7dfe71c1574f65aa26cec1044ba6515a48c`. The parent repository pins the hook commit as the `third_party/rcr` gitlink.
 
 ```bash
-git -C third_party/rcr rev-parse main
-git -C third_party/rcr rev-parse feature/evidence-binding-ablations
-git rev-parse HEAD
-git submodule status
-git -C third_party/rcr diff main...feature/evidence-binding-ablations --stat
+git -C third_party/rcr status --short --branch
+git -C third_party/rcr log -2 --oneline
+git ls-tree HEAD third_party/rcr
+git status --short --branch
 ```
 
-After explicit approval, and after checking that Proposed `main` has not advanced, the minimal fast-forward workflow is:
+## Publish after review
+
+Push the submodule branch first so the parent gitlink is fetchable.
 
 ```bash
-git -C third_party/rcr fetch origin
-git -C third_party/rcr switch main
-git -C third_party/rcr merge --ff-only origin/main
-git -C third_party/rcr merge --ff-only feature/evidence-binding-ablations
-git -C third_party/rcr push origin main
+git -C third_party/rcr push -u origin feature/simple-context-5d05c7d
+git push -u origin feature/simple-context-5d05c7d
 ```
 
-If upstream `main` has diverged, stop the fast-forward workflow, merge the integration branch normally, resolve conflicts and rerun both CPU suites. Do not force-push or reset `main`. The feature branch can be published for a pull request instead if that is the chosen review workflow; that also requires approval.
+## Update on GPU
 
-After the approved merge, use the resulting **exact** Proposed commit for the ablation gitlink:
+Run from the GPU clone of `rcr-ablations`. On later updates, switch to the existing local branch and fast-forward it from its remote.
 
 ```bash
+git status --short --branch
+git fetch origin
+git switch --track origin/feature/simple-context-5d05c7d
+git submodule sync --recursive
+git submodule update --init --recursive
 git -C third_party/rcr rev-parse HEAD
-git add third_party/rcr
-git diff --cached --submodule=short
-git commit -m "Pin merged Proposed EvidenceBinding extension hooks"
-git push origin main
+python -m pip install -e 'third_party/rcr[proposed]' -e .
 ```
 
-A fast-forward preserves the integration commit SHA. If the ablation repository already pins it, `git add third_party/rcr` produces no change and the extra pin commit is unnecessary. A merge commit or conflict resolution produces a different SHA and needs the pin update. Publish Proposed first so new ablation clones can fetch the pinned commit, then publish the ablation repository. Both pushes above are documented steps for approval, not actions already taken.
+With the Proposed GPU Python environment active, point both runs at the same existing assets. Set `RCR_ASSETS` to the directory holding the prepared `cache/` and `dataset/` folders. The default final annotations come from the pinned submodule. The trainer generates the versioned supervision file from the existing detections.
+
+```bash
+RCR_ASSETS=/absolute/path/to/referential-composition-retrieval
+RCR_SEED=0
+for variant in proposed simple_context; do
+  python -m rcr_ablations.run train --variant "$variant" --seed "$RCR_SEED" \
+    --set "data.image_root=$RCR_ASSETS/dataset/data/raw/images" \
+          "data.detection_cache=$RCR_ASSETS/cache/detections" \
+          "data.scene_cache=$RCR_ASSETS/cache/scene" \
+          "data.fafa_image_cache=$RCR_ASSETS/cache/person-images" \
+          "data.fafa_query_cache=$RCR_ASSETS/cache/person-queries" \
+    || break
+done
+```
+
+Refer to `runs/ablations/5d05c7d/proposed/seed0/selected.yaml` and `runs/ablations/5d05c7d/simple_context/seed0/selected.yaml` for the validation-selected artifacts.

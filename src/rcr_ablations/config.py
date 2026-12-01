@@ -11,7 +11,7 @@ from rcr_ablations.factory import MODEL_CLASSES, configure_variant
 
 ROOT = Path(__file__).resolve().parents[2]
 RCR_ROOT = ROOT / "third_party/rcr"
-UPSTREAM_COMMIT = "88db1f011c21cfb6b3c76f32d72fb7a5646df673"
+UPSTREAM_COMMIT = "5d05c7dfe71c1574f65aa26cec1044ba6515a48c"
 
 
 def _merge(base: dict, overlay: dict) -> dict:
@@ -111,6 +111,11 @@ def load_effective_config(
     if path is None and saved is None and selected != "proposed":
         overlay = load_config(ROOT / "configs/variants" / f"{selected}.yaml")
     cfg = configure_variant(_merge(base, overlay), selected)
+    if "supervision_cache" not in overlay.get("cache", {}):
+        supervision = Path(cfg["cache"]["supervision_cache"])
+        cfg["cache"]["supervision_cache"] = str(
+            supervision.parent / UPSTREAM_COMMIT[:7] / supervision.name
+        )
     if seed is not None:
         cfg["train"]["seed"] = seed
     # These defaults are the same ones filled in by the original trainer.
@@ -118,7 +123,11 @@ def load_effective_config(
     cfg = override_config(cfg, overrides or {})
     if "output" not in overlay and "output.dir" not in (overrides or {}):
         cfg["output"]["dir"] = str(
-            ROOT / "runs/ablations" / selected / f"seed{cfg['train']['seed']}"
+            ROOT
+            / "runs/ablations"
+            / UPSTREAM_COMMIT[:7]
+            / selected
+            / f"seed{cfg['train']['seed']}"
         )
     if cfg["variant"] != selected or cfg["model_class"] != MODEL_CLASSES[selected]:
         raise ValueError("use --variant to select a model, not --set")
@@ -133,7 +142,9 @@ def load_effective_config(
         raise ValueError("these ablations preserve top_m=500 and candidate_ks=[500]")
     validate_training_schedule(cfg)
     if saved is not None:
+        from rcr.proposed.contracts import validate_checkpoint_contract
         from rcr.proposed.factory import validate_checkpoint_model
 
+        validate_checkpoint_contract(saved)
         validate_checkpoint_model(cfg, saved)
     return cfg

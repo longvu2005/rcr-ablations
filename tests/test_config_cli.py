@@ -7,9 +7,11 @@ import torch
 import yaml
 
 from rcr.common.config import load_config
+from rcr.proposed.contracts import ARCHITECTURE_VERSION
 from rcr_ablations.config import (
     RCR_ROOT,
     ROOT,
+    UPSTREAM_COMMIT,
     load_effective_config,
     materialize_native_config,
 )
@@ -25,6 +27,11 @@ def test_overlay_preserves_original_experiment(variant, seed, tmp_path, monkeypa
     cfg = load_effective_config(variant=variant, seed=seed)
     assert cfg["method"] == "proposed"
     assert cfg["train"] == {**original["train"], "seed": seed}
+    assert cfg["train"]["epochs"] == 25
+    assert cfg["train"]["context_warmup_epochs"] == 4
+    assert cfg["evaluation"]["every_epochs"] == 2
+    assert cfg["retrieval"]["top_m"] == 500
+    assert cfg["model"]["text_lora"]["enabled"]
     for key in (
         "model",
         "loss",
@@ -35,19 +42,21 @@ def test_overlay_preserves_original_experiment(variant, seed, tmp_path, monkeypa
     ):
         assert cfg[key] == original[key]
     assert (
-        Path(cfg["output"]["dir"]) == ROOT / "runs/ablations" / variant / f"seed{seed}"
+        Path(cfg["output"]["dir"])
+        == ROOT / "runs/ablations" / UPSTREAM_COMMIT[:7] / variant / f"seed{seed}"
     )
     assert Path(cfg["checkpoint"]) == Path(cfg["output"]["dir"]) / "best.pt"
     assert Path(cfg["data"]["final_dir"]) == RCR_ROOT / "dataset/data/final"
     assert all(Path(value).is_absolute() for value in cfg["data"].values())
     assert cfg["model_class"] == MODEL_CLASSES[variant]
     assert (
-        Path(cfg["cache"]["supervision_cache"]) == ROOT / "cache/train-supervision.json"
+        Path(cfg["cache"]["supervision_cache"])
+        == ROOT / "cache" / UPSTREAM_COMMIT[:7] / "train-supervision.json"
     )
 
 
 def test_effective_config_roundtrip_and_native_paths(tmp_path, monkeypatch):
-    cfg = load_effective_config(variant="no_grounding_binding", seed=4)
+    cfg = load_effective_config(variant="simple_context", seed=4)
     path = tmp_path / "effective.yaml"
     path.write_text(yaml.safe_dump(cfg))
     monkeypatch.chdir(tmp_path)
@@ -68,12 +77,19 @@ def test_checkpoint_drives_model_selection(variant, tmp_path):
     path = tmp_path / "model.pt"
     from rcr.proposed.factory import model_metadata
 
-    torch.save({"config": cfg, "model_metadata": model_metadata(cfg)}, path)
+    torch.save(
+        {
+            "config": cfg,
+            "model_metadata": model_metadata(cfg),
+            "architecture_version": ARCHITECTURE_VERSION,
+        },
+        path,
+    )
     loaded = load_effective_config(checkpoint=path)
     assert loaded["variant"] == variant
     assert loaded["model_class"] == MODEL_CLASSES[variant]
     assert loaded["checkpoint"] == str(path)
-    wrong = "no_both_bindings" if variant != "no_both_bindings" else "proposed"
+    wrong = "simple_context" if variant == "proposed" else "proposed"
     with pytest.raises(ValueError, match="variant"):
         load_effective_config(checkpoint=path, variant=wrong)
 
@@ -82,11 +98,11 @@ def test_cli_prints_config_without_training_or_changing_cwd(
     tmp_path, monkeypatch, capsys
 ):
     monkeypatch.chdir(tmp_path)
-    main(["train", "--variant", "no_context_binding", "--seed", "2", "--print-config"])
+    main(["train", "--variant", "simple_context", "--seed", "2", "--print-config"])
     cfg = yaml.safe_load(capsys.readouterr().out)
-    assert cfg["variant"] == "no_context_binding"
+    assert cfg["variant"] == "simple_context"
     assert cfg["train"]["seed"] == 2
-    assert cfg["output"]["dir"].endswith("no_context_binding/seed2")
+    assert cfg["output"]["dir"].endswith("simple_context/seed2")
     assert Path.cwd() == tmp_path
     cfg = load_effective_config(overrides={"train.seed": 7})
     assert cfg["output"]["dir"].endswith("proposed/seed7")
@@ -101,10 +117,26 @@ def test_cli_rejects_changed_protocol_and_existing_runs(tmp_path):
             [
                 "train",
                 "--variant",
-                "no_both_bindings",
+                "simple_context",
                 "--set",
                 f"output.dir={tmp_path}",
             ]
         )
     assert error.value.code == 2
     assert (tmp_path / "config.yaml").read_text() == "existing: run\n"
+
+
+def test_retired_variants_and_previous_architecture_are_rejected(tmp_path):
+    for variant in ("no_grounding_binding", "no_context_binding", "no_both_bindings"):
+        with pytest.raises(ValueError, match="unknown variant"):
+            load_effective_config(variant=variant)
+    path = tmp_path / "old-context.pt"
+    torch.save(
+        {
+            "architecture_version": "fafa-partial-match-v2",
+            "config": {"variant": "simple_context"},
+        },
+        path,
+    )
+    with pytest.raises(ValueError, match="unsupported checkpoint architecture"):
+        load_effective_config(checkpoint=path)

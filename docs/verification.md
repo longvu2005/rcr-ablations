@@ -1,28 +1,24 @@
-# CPU verification
+# Verification on Proposed 5d05c7d
 
-Verified locally on 2026-11-18:
+The base is `5d05c7dfe71c1574f65aa26cec1044ba6515a48c`. The hook commit is `f02facfb9246d13c7d89bda6f45125bce6651e29`. The previous ablation revision `cdec733` pins `3fefbda744c14c672c3f696162bf2584ced4e34c`.
 
 | Check | Result |
 | --- | --- |
-| Ablation CPU suite | 81 passed |
-| Unmodified Proposed test suite against the integration | 97 passed |
-| Ruff checks for ablation sources/tests and the five Proposed integration files | Passed |
-| Git whitespace checks in both repositories | Passed |
-| Module CLI/import/config smoke from `/private/tmp`, all four variants, seed 5 | Passed |
-| B0 versus untouched original source, train and eval modes | Bitwise equal state, RNG, query encodings, scores and gradients |
-| B2/B3 direct evidence dtype, FP32 and CPU bfloat16 autocast | Matches original binding's FP32 output boundary |
+| Ablation suite | 33 passed on Python 3.11.13 and PyTorch 2.2.2 CPU |
+| Proposed suite | 381 passed on T9, six passed on an internal filesystem rerun, 55 skipped for unavailable CUDA |
+| B0 versus untouched base archive | Bitwise equal train and eval initialization, RNG, query encodings, scores and gradients |
+| B4 dense and packed scoring | Same assignments, native FDA and coverage as B0 on the same evidence in all four cases. B4 H agrees across its dense and packed routes |
+| B4 pooling and recovered train supervision | Original injection under FP32 and CPU bfloat16 autocast, exact zero H for all-null candidates, finite gradients on partial matches and on the recovered context objective |
+| Warmup and checkpoint workflows | Both variants validated at 2, 4, 6 and 7 for the seven-epoch fixture, recorded W&B validation metrics in the tracker double, and selected epoch 2 when it tied the later epochs |
+| Checkpoint reconstruction | Exact interrupted CPU resume, strict model loads, variant mismatch rejection, source fingerprint rejection, and synthetic test retrieval/evaluation from `selected.yaml` in a fresh process |
+| Config and lint | Same numerical recipe and calibration grid for both variants. Ruff and Git whitespace checks passed |
 
-The Proposed integration commit is `cd4731b46ca3faff12638c2359ed75e7955b180e`, on `feature/evidence-binding-ablations`. Proposed `main` remains `88db1f011c21cfb6b3c76f32d72fb7a5646df673`. All ablation-specific tests are outside Proposed.
+T9's AppleDouble sidecars affected four detection-cache tests and two directory-content assertions. The six reruns used an internal temporary directory. The fixture-only disk reserve was 8 MiB there because the volume had less than the normal 64 MiB reserve. Production disk-space checks stayed on the Proposed implementation.
 
-The local CPU developer environment used Python 3.11.13, PyTorch 2.2.2, NumPy 1.26.4, SciPy 1.17.1, Transformers 4.57.6 and pytest 9.1.1. The CPU tests load no pretrained weights. Real experiments should use the original Proposed/FAFA dependency environments documented upstream; the integration does not change those requirements.
+## Existing data and caches
 
-From this checkout, the source-only equivalent of the editable-install test commands is:
+The frozen caches under `/Volumes/T9/referential-composition-retrieval/cache` passed detector, scene, FAFA image and FAFA query index checks against the pinned 37,107-image gallery. The check also loaded representative feature shards. FAFA query entries for 4,893 train, 1,799 val and 2,307 test queries matched the expected text and feature keys, and their feature files were present.
 
-```bash
-export PYTHONPATH="$PWD/src:$PWD/third_party/rcr/src:$PWD/third_party/rcr"
-python -m pytest -q
-cd third_party/rcr
-python -m pytest -q
-```
+The old `train-supervision.json` has 17,000 identity rows and its key differs from the current `train-head-alignment-v3` signature. It remains at its original path. The default derived path is `cache/5d05c7d/train-supervision.json` for both variants, generated from the existing detections and train annotations.
 
-Full optimizer/resume and retrieval tests use only the original tiny synthetic cache and text doubles, with a two-candidate shortlist. Configuration tests separately assert the real experiments retain `top_m=500`, the original coefficient grids and all numerical training settings. The original dataset's test split was not evaluated. No full GPU training, benchmark metrics, merge or push was performed.
+Full CUDA training, live W&B and benchmark test retrieval remain to be verified in the GPU environment. The test split check above covered cache metadata and feature availability.

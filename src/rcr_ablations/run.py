@@ -63,11 +63,16 @@ def main(argv=None):
     try:
         if args.command == "calibrate":
             return _calibrate(args)
+        resume = getattr(args, "resume", None)
+        checkpoint = getattr(args, "checkpoint", None)
+        if resume is not None and resume != "auto":
+            resume = str(Path(resume).expanduser().resolve())
+            checkpoint = resume
         cfg = load_effective_config(
             args.config,
             variant=args.variant,
             seed=args.seed,
-            checkpoint=getattr(args, "checkpoint", None),
+            checkpoint=checkpoint,
             overrides=parse_overrides(args.set),
         )
         if args.command == "validate":
@@ -86,9 +91,6 @@ def main(argv=None):
 
             cfg = _training_config(cfg)
             cfg["experiment"] = experiment_metadata(cfg)
-            resume = args.resume
-            if resume is not None and resume != "auto":
-                resume = str(Path(resume).expanduser().resolve())
             result = train(cfg, resume=resume)
             write_run_manifest(Path(cfg["output"]["dir"]))
             return result

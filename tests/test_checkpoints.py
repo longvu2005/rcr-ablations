@@ -2,14 +2,17 @@
 
 import copy
 import json
+import os
 import signal
+import subprocess
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 import torch
 from tests.helpers import TextBackbone, Tokenizer
-from tests.test_resume import _equal
+from tests.test_training import _equal
 
 from rcr.common.config import load_config, save_config
 from rcr.common.io import sha256_file
@@ -23,29 +26,106 @@ from rcr.proposed.factory import (
 )
 from rcr.proposed.nn.encoders import TextEncoder
 from rcr.proposed.resume import TrainingProgress, resume_signature, verify_resume
+from rcr_ablations.config import RCR_ROOT, ROOT
 from rcr_ablations.factory import MODEL_CLASSES, configure_variant
 from rcr_ablations.provenance import experiment_metadata, write_run_manifest
+from rcr_ablations.variants.simple_context import SimpleContextReasoner
 
 VARIANTS = tuple(MODEL_CLASSES)
 
 
-def test_training_cli_writes_complete_run_manifest(pipeline_run, monkeypatch):
+def _test_in_fresh_process(config_path, variant):
+    from tests.helpers import _add_gallery_image, _sample
+    from tools.run import main
+
+    from rcr.evaluation import runner as evaluation
+    from tests.conftest import tiny_training_run
+
+    torch.set_num_threads(1)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(RCR_ROOT)
+        _, cache, _, _ = tiny_training_run.__wrapped__(Path(config_path).parent, patch)
+        data = training.load_rcr_data(None)
+        for image in ("tq", "ta", "tn"):
+            _add_gallery_image(cache, data, image, "test")
+        sample = _sample("synthetic-test", "tq", "ta")
+        data.samples.append(sample)
+        data.samples_by_id[sample["sample_id"]] = sample
+        data.splits["test"] = [sample["sample_id"]]
+        cache.load_scenes = lambda rows: cache.scenes[rows]
+        patch.setattr(retrieval, "load_rcr_data", lambda *args: data)
+        patch.setattr(evaluation, "load_rcr_data", lambda *args: data)
+        patch.setattr(retrieval, "GalleryCache", lambda **kwargs: cache)
+        patch.setattr(retrieval, "check_cache_config", lambda *args: None)
+        patch.setattr(retrieval, "check_query_text_config", lambda *args: None)
+        rank = retrieval.retrieve_rankings
+        packed_calls = []
+
+        def observe(samples, cache, tokenizer, text, model, *args, **kwargs):
+            assert isinstance(model.reasoner, SimpleContextReasoner) == (
+                variant == "simple_context"
+            )
+
+            def capture(_module, _args, kwargs):
+                packed_calls.append(kwargs["layout"] is not None)
+
+            model.reasoner.register_forward_pre_hook(capture, with_kwargs=True)
+            return rank(samples, cache, tokenizer, text, model, *args, **kwargs)
+
+        patch.setattr(retrieval, "retrieve_rankings", observe)
+        ranking = main(["retrieve", "--config", config_path, "--split", "test"])
+        assert ranking["sample_ids"] == ["synthetic-test"] and any(packed_calls)
+        assert ranking["provenance"]["config"]["variant"] == variant
+        metrics = main(["evaluate", "--config", config_path, "--split", "test"])
+        assert metrics["overall"]["num_queries"] == 1
+
+
+def _run_synthetic_test_subprocess(path, variant):
+    pythonpath = os.pathsep.join(
+        map(str, (ROOT / "tests", ROOT / "src", RCR_ROOT / "src", RCR_ROOT))
+    )
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\nfrom test_checkpoints import _test_in_fresh_process\n"
+            "_test_in_fresh_process(*sys.argv[1:])",
+            str(path),
+            variant,
+        ],
+        cwd=RCR_ROOT,
+        env={**os.environ, "PYTHONPATH": pythonpath},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert process.returncode == 0, process.stdout + process.stderr
+
+
+def test_training_cli_writes_complete_run_manifest(pipeline_run, tmp_path):
     from rcr_ablations import run
 
     cfg, _, _, _ = pipeline_run
-    cfg = configure_variant(cfg, "no_both_bindings")
-    monkeypatch.setattr(run, "load_effective_config", lambda *args, **kwargs: cfg)
-    result = run.main(["train", "--variant", "no_both_bindings"])
+    cfg["retrieval"]["top_m"] = 500
+    cfg["candidate_ks"] = [500]
+    cfg["evaluation"]["calibration"] = {
+        "coverage_weights": [0.04],
+        "context_weights": [0.1],
+        "fine_coarse_weights": [0.15],
+    }
+    cfg["person_encoder"]["fafa_config"] = str(tmp_path / "unused-fafa.yaml")
+    path = tmp_path / "train.yaml"
+    save_config(path, cfg)
+    result = run.main(["train", "--config", str(path), "--variant", "simple_context"])
     manifest = json.loads((result.parent / "manifest.json").read_text())
-    assert manifest["model_metadata"]["experiment"]["variant_id"] == "B3"
+    assert manifest["model_metadata"]["experiment"]["variant_id"] == "B4"
     assert manifest["model_metadata"]["experiment"]["replacement_components"] == {
-        "grounding": "masked_mean_text_person_mlp",
-        "context": "direct_identity_aligned_person_features",
+        "reasoner": "per_subject_masked_mean_mlp",
     }
     assert manifest["effective_config"]["train"]["seed"] == cfg["train"]["seed"]
     assert "experiment" in load_config(result.parent / "config.yaml")
     digest = sha256_file(result.parent / "last.pt")
-    assert run.main(["train", "--variant", "no_both_bindings", "--resume"]) == result
+    assert run.main(["train", "--resume", str(result.parent / "last.pt")]) == result
     assert sha256_file(result.parent / "last.pt") == digest
 
 
@@ -54,11 +134,16 @@ def test_training_cli_writes_complete_run_manifest(pipeline_run, monkeypatch):
     [("proposed", True), ("simple_context", True), ("proposed", False)],
     ids=["B0", "B4", "disabled"],
 )
-def test_training_cli_validation_schedule(variant, enabled, pipeline_run, tmp_path):
+def test_training_cli_validation_schedule(
+    variant, enabled, pipeline_run, tmp_path, monkeypatch
+):
     from rcr_ablations.run import main
 
     cfg, cache, tracking, _ = pipeline_run
     cfg["train"].update(epochs=7, context_warmup_epochs=4)
+    cfg["model"]["fine_matching"].update(
+        background_logit=-8.0, selection_threshold=0.0001, identity_threshold=-1.0
+    )
     cfg["evaluation"].update(
         enabled=enabled,
         every_epochs=2,
@@ -73,9 +158,18 @@ def test_training_cli_validation_schedule(variant, enabled, pipeline_run, tmp_pa
     cfg["person_encoder"]["fafa_config"] = str(tmp_path / "unused-fafa.yaml")
     config_path = tmp_path / "train.yaml"
     save_config(config_path, cfg)
-    # Identical candidates tie across epochs, so the first validation can win.
-    for features in (cache.scenes, cache.persons):
-        features[cache.by_id["vn"]] = features[cache.by_id["va"]]
+    # Equal scene features leave the positive as the only candidate with a match.
+    positive, negative = cache.by_id["va"], cache.by_id["vn"]
+    cache.scenes[negative] = cache.scenes[positive]
+    cache.mask[negative] = False
+    layouts = []
+    forward = SimpleContextReasoner.forward
+
+    def observe(self, *args, **kwargs):
+        layouts.append(kwargs["layout"])
+        return forward(self, *args, **kwargs)
+
+    monkeypatch.setattr(SimpleContextReasoner, "forward", observe)
 
     checkpoint = main(["train", "--config", str(config_path), "--variant", variant])
     root = checkpoint.parent
@@ -83,6 +177,8 @@ def test_training_cli_validation_schedule(variant, enabled, pipeline_run, tmp_pa
         json.loads(line) for line in (root / "history.jsonl").read_text().splitlines()
     ]
     epochs = [2, 4, 6, 7] if enabled else []
+    if variant == "simple_context":
+        assert sum(layout is not None for layout in layouts) >= len(epochs)
     assert [row["epoch"] for row in history if "val_checkpoint_score" in row] == epochs
     val_logs = [row for row in tracking.logs if "val/checkpoint_score" in row]
     assert [row["epoch"] for row in val_logs] == epochs
@@ -124,6 +220,9 @@ def test_train_resume_strict_load_validate_and_retrieve(
     cfg, cache, _, _ = pipeline_run
     cfg = configure_variant(cfg, variant)
     cfg["train"].update(epochs=2, context_warmup_epochs=1)
+    cfg["model"]["fine_matching"].update(
+        background_logit=-8.0, selection_threshold=0.0001, identity_threshold=-1.0
+    )
     cfg["train"]["sampling"].update(
         warmup_epochs=1,
         identity_fraction=1.0,
@@ -177,8 +276,10 @@ def test_train_resume_strict_load_validate_and_retrieve(
         actual["config"],
         input_dim=actual["input_dim"],
         person_input_dim=actual["person_input_dim"],
+        native_input_dim=actual["native_input_dim"],
         global_dim=actual["global_dim"],
         max_subjects=actual["model"]["composition.role.weight"].shape[0],
+        shared_binding=actual["binding_shared"],
     )
     restored.load_state_dict(actual["model"], strict=True)
     invalid = dict(actual["model"])
@@ -207,9 +308,10 @@ def test_train_resume_strict_load_validate_and_retrieve(
     assert output["sample_ids"] == ["val"]
     assert output["provenance"]["config"]["variant"] == variant
     assert torch.isfinite(output["context"]).all()
+    _run_synthetic_test_subprocess(root / "selected.yaml", variant)
     digest = sha256_file(root / "last.pt")
     wrong = configure_variant(
-        cfg, "no_both_bindings" if variant != "no_both_bindings" else "proposed"
+        cfg, "simple_context" if variant == "proposed" else "proposed"
     )
     with pytest.raises(ValueError, match="checkpoint variant"):
         training.train(wrong, resume="auto")
@@ -249,7 +351,7 @@ def test_legacy_proposed_checkpoint_still_retrieves(saved_pipeline):
 
 def test_resume_hashes_source_files_from_disk(pipeline_run, tmp_path, monkeypatch):
     cfg, cache, _, _ = pipeline_run
-    cfg = configure_variant(cfg, "no_both_bindings")
+    cfg = configure_variant(cfg, "simple_context")
     assert "rcr_ablations" in source_fingerprints(cfg)
     package = tmp_path / "experiment_integrity_test"
     package.mkdir()
