@@ -1,4 +1,4 @@
-"""Run B0–B3 with the original RCR training, calibration and evaluation pipeline."""
+"""Run ablations with the original RCR training, calibration and evaluation pipeline."""
 
 import argparse
 from pathlib import Path

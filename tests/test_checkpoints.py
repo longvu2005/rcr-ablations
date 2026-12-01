@@ -56,6 +56,12 @@ def test_train_resume_strict_load_validate_and_retrieve(
     cfg, cache, _, _ = pipeline_run
     cfg = configure_variant(cfg, variant)
     cfg["train"].update(epochs=2, context_warmup_epochs=1)
+    cfg["train"]["sampling"].update(
+        warmup_epochs=1,
+        identity_fraction=1.0,
+        hard_fraction=0,
+        semantic_hard_fraction=0.5,
+    )
     cfg["evaluation"]["calibration"] = {
         "coverage_weights": [0.04],
         "context_weights": [0.1],
@@ -88,6 +94,9 @@ def test_train_resume_strict_load_validate_and_retrieve(
     assert (root / "history.jsonl").read_text() == (
         reference.parent / "history.jsonl"
     ).read_text()
+    mined = json.loads((root / "hard_negatives.json").read_text())
+    assert mined["mining"] == "coarse_then_fine"
+    assert mined["retrieval"]["context_weight"] == 0
     assert actual["model_metadata"]["variant"] == variant
     assert actual["model_metadata"]["model_class"] == MODEL_CLASSES[variant]
     assert (

@@ -20,6 +20,7 @@ from rcr_ablations.variants.no_grounding_binding import (
     NoGroundingBinding,
     TextPersonGrounding,
 )
+from rcr_ablations.variants.simple_context import SimpleContextReasoner
 
 VARIANTS = tuple(MODEL_CLASSES)
 QUERY_KEYS = (
@@ -74,18 +75,28 @@ def test_only_intended_modules_and_common_initialization_change(variant):
     assert torch.equal(torch.get_rng_state(), reference_rng)
     assert type(model.composition) is StructuredComposition
     assert type(model.target_builder) is TargetPersonBuilder
-    assert type(model.reasoner) is FineReasoner
     assert type(model.grounding.binding) is EvidenceBinding
-    assert model.score_context.__func__ is RCRModel.score_context
     assert model.encode_grounded_identity.__func__ is RCRModel.encode_grounded_identity
+    if variant == "simple_context":
+        assert type(model.reasoner) is SimpleContextReasoner
+        assert model.bind_target_evidence.__func__ is RCRModel.bind_target_evidence
+    else:
+        assert type(model.reasoner) is FineReasoner
+        assert model.score_context.__func__ is RCRModel.score_context
     replacement = variant in ("no_grounding_binding", "no_both_bindings")
     assert type(model.grounding) is (
         TextPersonGrounding if replacement else SubjectGrounding
     )
+    state = model.state_dict()
     for key, value in reference.state_dict().items():
         if replacement and key.startswith("grounding.score."):
             continue
-        torch.testing.assert_close(model.state_dict()[key], value, rtol=0, atol=0)
+        if variant == "simple_context" and key.startswith("reasoner."):
+            if key.startswith(("reasoner.self_attn.", "reasoner.relation_geo.")):
+                assert key not in state
+            if not key.startswith("reasoner.norm_cross."):
+                continue
+        torch.testing.assert_close(state[key], value, rtol=0, atol=0)
     if variant == "proposed":
         assert type(model) is RCRModel
 
@@ -95,23 +106,30 @@ def test_grounding_and_context_binding_invocations(variant, features):
     model = make_model(variant, fine_matching={"background_logit": -3.5})
     calls = Counter()
     handles = []
-    for name, module in (
+    observed = [
         ("binding", model.grounding.binding),
         ("ref_attn", model.grounding.binding.ref_attn),
         ("person_attn", model.grounding.binding.person_attn),
         ("composition", model.composition),
         ("builder", model.target_builder),
         ("reasoner", model.reasoner),
-        ("reasoner_attention", model.reasoner.self_attn),
-        ("relation", model.reasoner.relation_geo),
-    ):
+    ]
+    full_reasoner = variant != "simple_context"
+    if full_reasoner:
+        observed.extend(
+            [
+                ("reasoner_attention", model.reasoner.self_attn),
+                ("relation", model.reasoner.relation_geo),
+            ]
+        )
+    for name, module in observed:
 
         def count(_module, _args, _result, key=name):
             calls[key] += 1
 
         handles.append(module.register_forward_hook(count))
     query = encode(model, features)
-    original_ground = variant in ("proposed", "no_context_binding")
+    original_ground = variant not in ("no_grounding_binding", "no_both_bindings")
     assert calls["binding"] == calls["ref_attn"] == int(original_ground)
     assert calls["person_attn"] == int(original_ground)
     people = features["query_persons"].masked_fill(
@@ -134,11 +152,12 @@ def test_grounding_and_context_binding_invocations(variant, features):
     calls.clear()
     scores, matching = context(model, query, features)
     assert matching.matched.any()
-    original_context = variant in ("proposed", "no_grounding_binding")
+    original_context = variant not in ("no_context_binding", "no_both_bindings")
     assert calls["binding"] == calls["ref_attn"] == int(original_context)
     assert calls["person_attn"] == int(original_context)
-    assert calls["builder"] == calls["reasoner"] == calls["relation"] == 1
-    assert calls["reasoner_attention"] == 2
+    assert calls["builder"] == calls["reasoner"] == 1
+    assert calls["relation"] == int(full_reasoner)
+    assert calls["reasoner_attention"] == 2 * full_reasoner
     assert query.logits.shape == (2, 2, 3)
     assert query.reference.shape == (2, 12, 8)
     assert scores.shape == (2,) and torch.isfinite(scores).all()
@@ -223,6 +242,98 @@ def test_alignment_membership_nulls_coverage_and_reasoner_preserved(variant, fea
     torch.testing.assert_close(
         captured["reasoner_kwargs"]["aligned_boxes"], captured["boxes"]
     )
+
+
+@pytest.mark.parametrize("amp", [False, True])
+@pytest.mark.parametrize("subject_count", [1, 2])
+def test_simple_context_pools_ordered_mentions_and_injected_people(
+    subject_count, amp, features
+):
+    # Row 0 has two people in Subject 1, including one private null, and
+    # optionally one in Subject 2. Row 1 has no target match and an inactive slot.
+    data = features | {
+        key: features[key][:, :subject_count]
+        for key in (
+            "selections",
+            "selection_mask",
+            "subject_pos",
+            "subject_mask",
+            "fafa_query",
+        )
+    }
+    data["change_mask"] = torch.tensor(
+        [[True, True, False, True, True], [True, False, True, True, True]]
+    )
+    data["subject_token_mask"] = torch.tensor(
+        [[[0, 1, 1, 0, 1], [1, 0, 0, 1, 0]], [[0, 1, 0, 0, 0], [0, 0, 0, 1, 1]]],
+        dtype=torch.bool,
+    )[:, :subject_count]
+    data["target_mask"] = torch.tensor([[True, False, True], [False, False, False]])
+    settings = {"dropout": 0.2, "fine_matching": {"identity_threshold": 0.95}}
+    simple = make_model("simple_context", **settings).train()
+    full = make_model("proposed", **settings).train()
+
+    def fixed_grounding(_module, _args, output):
+        return output.new_tensor([[[8, 7, -8], [-8, -8, 8]], [[8, -8, -8], [8, 8, 8]]])[
+            :, :subject_count
+        ]
+
+    for model in (simple, full):
+        model.grounding.register_forward_hook(fixed_grounding)
+        with torch.no_grad():
+            model.null_person.copy_(torch.linspace(-1, 1, 8))
+
+    injected = []
+    head_inputs = []
+
+    def capture_injection(_module, _args, output):
+        injected.append(output)
+
+    def capture_head_input(_module, args):
+        head_inputs.append(args[0])
+
+    full.reasoner.norm_cross.register_forward_hook(capture_injection)
+    simple.reasoner.score.register_forward_pre_hook(capture_head_input)
+    with torch.autocast("cpu", dtype=torch.bfloat16, enabled=amp):
+        torch.manual_seed(17)
+        full_query = encode(full, data)
+        torch.manual_seed(17)
+        query = encode(simple, data)
+        torch.testing.assert_close(
+            query.reference, full_query.reference, rtol=0, atol=0
+        )
+        torch.manual_seed(23)
+        _, full_matching = context(full, full_query, data)
+        torch.manual_seed(23)
+        raw, matching = context(simple, query, data)
+
+    assert raw.dtype == torch.float32 and raw.shape == (2,) and raw.isfinite().all()
+    assert matching.indices.tolist() == [
+        [0, -1, 2 if subject_count == 2 else -1],
+        [-1, -1, -1],
+    ]
+    assert torch.equal(matching.indices, full_matching.indices)
+    text = query.reference[:, 1:6]
+    people = injected[0][:, 6:]
+    zero = text.new_zeros(8)
+    expected = torch.stack(
+        (
+            torch.cat(
+                (
+                    query.reference[0, 0],
+                    text[0, [1, 4]].mean(0),
+                    people[0, :2].mean(0),
+                    text[0, [0, 3]].mean(0) if subject_count == 2 else zero,
+                    people[0, 5] if subject_count == 2 else zero,
+                )
+            ),
+            torch.cat((query.reference[1, 0], zero, people[1, 0], zero, zero)),
+        )
+    )
+    torch.testing.assert_close(head_inputs[0], expected, rtol=0, atol=0)
+    raw.sum().backward()
+    assert simple.null_person.grad.isfinite().all()
+    assert simple.null_person.grad.abs().sum() > 0
 
 
 @pytest.mark.parametrize("variant", ["no_context_binding", "no_both_bindings"])

@@ -1,15 +1,16 @@
-# RCR EvidenceBinding ablations
+# RCR ablations
 
-An experiment layer over the authoritative [Proposed repository](https://github.com/longvu2005/referential-composition-retrieval), pinned as the Git submodule `third_party/rcr`. The original method is still named `proposed`. All B1–B3 algorithms, overlays, tests and experiment outputs live in this repository.
+An experiment layer over the authoritative Proposed repository, pinned as the Git submodule `third_party/rcr`. The algorithms, overlays, tests and experiment outputs for B1–B4 live in this repository. [Proposed repository](https://github.com/longvu2005/referential-composition-retrieval)
 
-| ID | `--variant` | Grounding EvidenceBinding | Context EvidenceBinding | Composition, matching, TargetPersonBuilder, FineReasoner, FAFA |
+| ID | `--variant` | Grounding EvidenceBinding | Context EvidenceBinding | Context scorer |
 | --- | --- | --- | --- | --- |
-| B0 | `proposed` | Original | Original | Original |
-| B1 | `no_grounding_binding` | Masked-mean text/person MLP | Original | Original |
-| B2 | `no_context_binding` | Original | Direct aligned person semantics | Original |
-| B3 | `no_both_bindings` | B1 replacement | B2 replacement | Original |
+| B0 | `proposed` | Original | Original | FineReasoner |
+| B1 | `no_grounding_binding` | Masked-mean text/person MLP | Original | FineReasoner |
+| B2 | `no_context_binding` | Original | Direct aligned person semantics | FineReasoner |
+| B3 | `no_both_bindings` | B1 replacement | B2 replacement | FineReasoner |
+| B4 | `simple_context` | Original | Original | Per-Subject masked means and a shared MLP |
 
-B0 is the original `RCRModel`, with its original construction order, parameter names and initialization. It loads existing Proposed inference checkpoints. B1–B3 are independently trained models; a B0 checkpoint is not an ablation initialization or resume checkpoint.
+B0 is the original `RCRModel`, with its original construction order, parameter names and initialization. It loads existing Proposed inference checkpoints. Train B1–B4 independently and use each variant's own checkpoint for resume and retrieval.
 
 ## Setup
 
@@ -24,7 +25,7 @@ python -m pip install -e 'third_party/rcr[proposed,dev]' -e '.[dev]'
 
 The local integration commit must be published in Proposed before a fresh remote clone can fetch that submodule pin. During review, keep this existing checkout. The temporary branch is `feature/evidence-binding-ablations` inside `third_party/rcr`; no branch per variant is needed. See [integration steps](docs/integration.md) before publishing either repository.
 
-Prepare the original dataset, detector, CLIP, native FAFA assets and feature caches using [Proposed's setup instructions](third_party/rcr/README.md). Existing compatible frozen caches are shared by all four models. Backbone downloads and GPU access are unnecessary for the CPU tests below.
+Prepare the original dataset, detector, CLIP, native FAFA assets and feature caches using Proposed's setup instructions. All variants share compatible frozen caches. The CPU tests use synthetic features. [Proposed setup instructions](third_party/rcr/README.md)
 
 ## Training and resuming
 
@@ -33,6 +34,7 @@ python -m rcr_ablations.run train --variant proposed --seed 0
 python -m rcr_ablations.run train --variant no_grounding_binding --seed 0
 python -m rcr_ablations.run train --variant no_context_binding --seed 0
 python -m rcr_ablations.run train --variant no_both_bindings --seed 0
+python -m rcr_ablations.run train --variant simple_context --seed 0
 ```
 
 These commands inherit `third_party/rcr/configs/proposed.yaml` and the corresponding one-key overlay in `configs/variants/`. They retain the original epochs, optimizer, schedule, batch sizes, sampling, objectives, encoders, calibration grid, seeds and `top_m=500`. Training uses train data; validation selects the checkpoint and calibrates the scores. It never evaluates test.
@@ -121,7 +123,7 @@ python -m pytest -q
 
 Install the editable packages first so subprocess tests also resolve both packages. Without installation, set `PYTHONPATH` to the absolute `src`, `third_party/rcr/src` and `third_party/rcr` directories.
 
-Tests use synthetic features and the upstream tiny cache/text doubles. They cover binding invocation isolation, original matching/null/coverage behavior, both FineReasoner attention rounds, masks and empty people, finite losses and gradients, training/inference consistency, strict checkpoint round trips, legacy B0 loading, metadata selection and exact interrupted/resumed CPU training. B0 is also compared bitwise in train and eval mode with an archived, untouched source tree at the original commit, including initialization, scores and gradients. No alternate RCR implementation is stored here.
+Tests use synthetic features and the upstream tiny cache/text doubles. They cover binding invocation isolation, original matching/null/coverage behavior, both FineReasoner attention rounds, Simple Context's ordered Subject pools under FP32 and CPU bfloat16 autocast, finite losses and gradients, training/inference consistency, strict checkpoint round trips, legacy B0 loading, metadata selection and exact interrupted/resumed CPU training. B0 is also compared bitwise in train and eval mode with an archived, untouched source tree at the original commit, including initialization, scores and gradients.
 
 See [implementation details](docs/implementation.md) for the execution paths, shared parameters, checkpoint contract and future extension points. No benchmark metrics are claimed by this integration.
 

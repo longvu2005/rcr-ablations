@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rcr-ablations"
 version = "0.1.0"
-description = "B1–B3 EvidenceBinding ablations over the pinned RCR pipeline"
+description = "EvidenceBinding and FineReasoner ablations over the pinned RCR pipeline"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 dependencies = ["PyYAML>=6.0", "referential-composition-retrieval==0.1.0"]

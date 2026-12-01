@@ -47,11 +47,21 @@ The inherited `score_context` still does identity matching, alignment, unmatched
 
 `NoBothBindings(NoGroundingBinding, NoContextBinding)` inherits B1's constructor and B2's hook. It introduces no separate grounding or context algorithm. The original binding remains registered for initialization/state-layout consistency but is never called, receives no gradients and acquires no optimizer state. Its inactive presence is not evidence used by B3. The original grounding linear head is absent, as in B1.
 
+## B4 Simple Context
+
+`SimpleContext` uses the pinned `RCRModel.score_context` for assignment, target EvidenceBinding, `TargetPersonBuilder` box projection, and learned `null_person` substitution. `compute_loss` calls `score_context` in training chunks. Validation and retrieval call it via `retrieve_rankings` and `score_target`. Fine mining also uses `score_target` and retains the original mining weights. The score exported as `context` is the raw H cast to FP32 by `score_context`, including for all-null candidates. The shared scorer applies the original FAFA and coverage terms.
+
+The head takes the composed reference CLS and two masked means per Subject. The text mean uses the native Subject spans, with the original `subject_pos` fallback, intersected with valid change tokens and active Subjects. The person mean uses the original `LayerNorm(reference_person + Dropout(target_person))` injection and averages all selected members, including members whose target token is `null_person`. An empty pool yields a zero vector. Each inactive or padded slot contributes two zeros.
+
+The head concatenates `[CLS, a_1, p_1, a_2, p_2, ...]` in the composition's Subject order, padding to `composition.role.num_embeddings`. It uses `Linear((1 + 2S)D, D) -> GELU -> Linear(D, 1)` for all four cases. GROUP pools its people within one slot. DUAL and RELATIONAL each keep two slots. The head's learned operations are the injection LayerNorm and the two linear layers. Attention and geometry in composition, EvidenceBinding and the target builder still contribute to its inputs.
+
+The pinned reasoner call receives the composed tensors and flattened person masks. `SimpleContextQuery` carries the mention mask through row selection and candidate expansion. `SimpleContext.score_context` scopes that mask to the reasoner call while delegating the full evidence path to `RCRModel`.
+
 ## Factory and checkpoint contract
 
-Proposed's small `factory.py` supports an optional explicit `model_class: module:Class` and defaults to the original `RCRModel`. Training and retrieval both call it. The experiment's closed mapping in `rcr_ablations.factory` selects exactly B0–B3. Ordinary Python imports select subclasses; no global registration, monkey-patching, rewritten source or copied pipeline is involved.
+Proposed's small `factory.py` supports an optional explicit `model_class: module:Class` and defaults to the original `RCRModel`. Training and retrieval both call it. The experiment's closed mapping in `rcr_ablations.factory` selects B0–B4 through ordinary Python imports.
 
-Checkpoints keep the complete effective `config`, original architecture version and original encoder/cache/training state. They additionally store `model_metadata` containing the variant name, class and experiment record. `experiment` records the B0–B3 ID, exact replacement components, original upstream SHA, checked-out Proposed SHA, ablation SHA and per-file source SHA256 maps. The fingerprints describe local edits even before a commit is published.
+Checkpoints keep the complete effective `config`, original architecture version and original encoder/cache/training state. They additionally store `model_metadata` containing the variant name, class and experiment record. `experiment` records the B0–B4 ID, exact replacement components, original upstream SHA, checked-out Proposed SHA, ablation SHA and per-file source SHA256 maps. The fingerprints describe local edits even before a commit is published.
 
 Retrieval validates metadata against the saved configuration and any explicit requested model before constructing the saved class. `composition.role.weight` still exists in every variant, so the original max-Subject reconstruction works. Strict state loading remains enabled. A metadata-free checkpoint is accepted only as an original Proposed checkpoint. An ablation cannot be loaded or resumed as a different variant even when two state layouts happen to match.
 

@@ -1,1 +1,1 @@
-"""Evidence binding ablations over the pinned, authoritative RCR implementation."""
+"""Ablations over the pinned, authoritative RCR implementation."""

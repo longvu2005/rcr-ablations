@@ -1,4 +1,4 @@
-"""The four supported model selections; no runtime registration or patching."""
+"""Explicit model selections shared by the experiment CLI and provenance."""
 
 from copy import deepcopy
 
@@ -9,8 +9,9 @@ MODEL_CLASSES = {
     ),
     "no_context_binding": "rcr_ablations.variants.no_context_binding:NoContextBinding",
     "no_both_bindings": "rcr_ablations.variants.no_both_bindings:NoBothBindings",
+    "simple_context": "rcr_ablations.variants.simple_context:SimpleContext",
 }
-VARIANT_IDS = dict(zip(MODEL_CLASSES, ("B0", "B1", "B2", "B3"), strict=True))
+VARIANT_IDS = dict(zip(MODEL_CLASSES, ("B0", "B1", "B2", "B3", "B4"), strict=True))
 REPLACEMENTS = {
     "proposed": {},
     "no_grounding_binding": {"grounding": "masked_mean_text_person_mlp"},
@@ -19,6 +20,7 @@ REPLACEMENTS = {
         "grounding": "masked_mean_text_person_mlp",
         "context": "direct_identity_aligned_person_features",
     },
+    "simple_context": {"reasoner": "per_subject_masked_mean_mlp"},
 }
 
 
