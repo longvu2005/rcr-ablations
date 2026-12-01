@@ -37,7 +37,9 @@ python -m rcr_ablations.run train --variant no_both_bindings --seed 0
 python -m rcr_ablations.run train --variant simple_context --seed 0
 ```
 
-These commands inherit `third_party/rcr/configs/proposed.yaml` and the corresponding one-key overlay in `configs/variants/`. They retain the original epochs, optimizer, schedule, batch sizes, sampling, objectives, encoders, calibration grid, seeds and `top_m=500`. Training uses train data; validation selects the checkpoint and calibrates the scores. It never evaluates test.
+These commands inherit `third_party/rcr/configs/proposed.yaml` and the corresponding one-key overlay in `configs/variants/`. They retain the original epochs, optimizer, batch sizes, sampling, objectives, encoders, calibration grid, seeds and `top_m=500`. Training uses the train split and automatic evaluation uses the validation split.
+
+With `evaluation.enabled` set to `true`, validation runs every `evaluation.every_epochs` epochs and at the final epoch, including scheduled epochs during warmup. The calibrated validation score can select a warmup checkpoint as `best.pt` and publish its `selected.yaml`.
 
 Runs are separated by variant and seed:
 
